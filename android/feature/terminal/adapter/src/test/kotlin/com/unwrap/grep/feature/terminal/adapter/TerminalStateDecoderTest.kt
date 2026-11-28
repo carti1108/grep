@@ -16,9 +16,10 @@ class TerminalStateDecoderTest {
               "itemCount": 23,
               "processingCount": 0,
               "selection": [{"number": 131, "title": "웹훅 정책"}],
+              "limits": {"handoffInstant": 5, "handoffFirstPage": 10, "importMax": 200, "uploadMaxMegabytes": 20},
               "lines": [
                 {"kind": "prompt", "text": "고르기 131"},
-                {"kind": "picked", "refs": [{"number": 131, "title": "웹훅 정책"}]},
+                {"kind": "picked", "items": [{"number": 131, "title": "웹훅 정책"}]},
                 {"kind": "prompt", "text": "넘기기"},
                 {"kind": "handoffConfirm", "total": 23}
               ]
@@ -47,9 +48,10 @@ class TerminalStateDecoderTest {
               "itemCount": 14,
               "processingCount": 1,
               "selection": [],
+              "limits": {"handoffInstant": 5, "handoffFirstPage": 10, "importMax": 200, "uploadMaxMegabytes": 20},
               "lines": [
                 {"kind": "prompt", "text": "넘기기"},
-                {"kind": "handedOff", "handoff": {
+                {"kind": "handedOff", "result": {
                   "items": [{"number": 131, "title": "웹훅 정책"}],
                   "charCount": 1248,
                   "missingSummaryCount": 1,
@@ -82,9 +84,10 @@ class TerminalStateDecoderTest {
               "itemCount": 0,
               "processingCount": 0,
               "selection": [],
+              "limits": {"handoffInstant": 5, "handoffFirstPage": 10, "importMax": 200, "uploadMaxMegabytes": 20},
               "lines": [
                 {"kind": "prompt", "text": "없는거"},
-                {"kind": "unknownCommand", "text": "없는거"}
+                {"kind": "unknownCommand", "name": "없는거", "suggestion": null}
               ]
             }
         """.trimIndent()

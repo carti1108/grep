@@ -11,13 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TerminalFeatureLineDecoderTest {
+    /** 코어 `TerminalLimits.current`와 같은 값. */
+    private val limits = TerminalLimits(handoffInstant = 5, handoffFirstPage = 10, importMax = 200, uploadMaxMegabytes = 20)
+
     private val item = """
         {"number":7,"kind":"link","title":"결제 가이드","source":"a.com","status":"ready",
          "listSummary":"고친 요약","summarySource":"user","tags":["결제"],"savedAt":"2026-11-26T05:03:00Z"}
     """.trimIndent()
 
     private fun entries(lineJson: String, picked: Set<Int> = emptySet()): List<TerminalEntryUi> {
-        val decoded = decodeFeatureLine(JSONObject(lineJson), picked)
+        val decoded = decodeFeatureLine(JSONObject(lineJson), picked, limits)
         return requireNotNull(decoded) { "그리지 않은 줄: $lineJson" }
     }
 
@@ -37,7 +40,7 @@ class TerminalFeatureLineDecoderTest {
         )
 
         // when
-        val missing = kinds.filter { decodeFeatureLine(JSONObject("""{"kind":"$it"}"""), emptySet()) == null }
+        val missing = kinds.filter { decodeFeatureLine(JSONObject("""{"kind":"$it"}"""), emptySet(), limits) == null }
 
         // then
         assertEquals(40, kinds.size)
@@ -61,7 +64,7 @@ class TerminalFeatureLineDecoderTest {
     @Test
     fun 버린줄일때_디코드하면_되살리기번호를모두적는지() {
         // given & when
-        val result = entries("""{"kind":"dropped","refs":[{"number":3,"title":"a"},{"number":9,"title":"b"}]}""")
+        val result = entries("""{"kind":"dropped","items":[{"number":3,"title":"a"},{"number":9,"title":"b"}]}""")
 
         // then
         assertEquals(listOf("휴지통 2건 (30일 뒤 삭제, 되살리기 3 9)"), texts(result))
@@ -70,11 +73,11 @@ class TerminalFeatureLineDecoderTest {
     @Test
     fun 휴지통목록일때_디코드하면_남은날을메타에쓰고비어있으면안내만하는지() {
         // given
-        val list = """{"kind":"binList","total":3,"hasMore":true,"trash":[{"item":$item,"daysLeft":29}]}"""
+        val list = """{"kind":"binList","total":3,"hasMore":true,"items":[{"item":$item,"trashedAt":"2026-11-26T05:03:00Z","daysLeft":29}]}"""
 
         // when
         val result = entries(list)
-        val empty = entries("""{"kind":"binList","total":0,"trash":[]}""")
+        val empty = entries("""{"kind":"binList","total":0,"items":[],"hasMore":false}""")
 
         // then
         val itemList = result[0] as TerminalEntryUi.ItemList
@@ -103,8 +106,8 @@ class TerminalFeatureLineDecoderTest {
     @Test
     fun 모든기기로그아웃확인일때_연결수에따라_연결칸을넣거나빼는지() {
         // given & when
-        val withConnections = entries("""{"kind":"signOutEverywhereConfirm","count":2}""")
-        val unknown = entries("""{"kind":"signOutEverywhereConfirm","count":null}""")
+        val withConnections = entries("""{"kind":"signOutEverywhereConfirm","connectionCount":2}""")
+        val unknown = entries("""{"kind":"signOutEverywhereConfirm","connectionCount":null}""")
 
         // then
         assertEquals("로그아웃? 모든 기기 · AI 도구 연결 2개 (다른 기기는 최대 1시간 뒤)", texts(withConnections).single())
@@ -114,8 +117,8 @@ class TerminalFeatureLineDecoderTest {
     @Test
     fun 묶음목록일때_디코드하면_이름칩과건수를쓰고없으면할일을안내하는지() {
         // given & when
-        val list = entries("""{"kind":"bundleList","entries":[{"name":"발표","count":3}]}""")
-        val empty = entries("""{"kind":"bundleList","entries":[]}""")
+        val list = entries("""{"kind":"bundleList","bundles":[{"name":"발표","count":3}]}""")
+        val empty = entries("""{"kind":"bundleList","bundles":[]}""")
 
         // then
         assertEquals("1개 묶음", (list[0] as TerminalEntryUi.PlainLine).text)
@@ -188,9 +191,9 @@ class TerminalFeatureLineDecoderTest {
     @Test
     fun 찾아두기와연결목록일때_디코드하면_정책문구와한국날짜를쓰는지() {
         // given & when
-        val saved = entries("""{"kind":"searchSaved","text":"결제","total":0,"already":false}""")
+        val saved = entries("""{"kind":"searchSaved","query":"결제","total":0,"already":false}""")
         val connections = entries(
-            """{"kind":"connectionList","text":"https://g/mcp","connections":[
+            """{"kind":"connectionList","mcpUrl":"https://g/mcp","connections":[
                 {"number":1,"client":"Claude","connectedAt":"2026-11-19T16:00:00Z","lastReadAt":"2026-11-21T00:00:00Z"}]}""",
         )
 
@@ -204,7 +207,7 @@ class TerminalFeatureLineDecoderTest {
     fun 가져오기가끝나고한도를넘었을때_디코드하면_실패주소와다시가져오기칩이나오는지() {
         // given & when
         val result = entries(
-            """{"kind":"importFinished","importResult":{"saved":8,"skipped":1,"failed":1,"overLimit":5,"failedUrls":["https://x"]}}""",
+            """{"kind":"importFinished","saved":8,"skipped":1,"failed":1,"overLimit":5,"failedUrls":["https://x"]}""",
         )
 
         // then
@@ -222,7 +225,7 @@ class TerminalFeatureLineDecoderTest {
         val peek = """{"kind":"missingArgument","command":"peek"}"""
 
         // when
-        val state = decodeTerminalState("""{"lines":[$unpick,$peek]}""")
+        val state = decodeTerminalState("""{"limits":{"handoffInstant":5,"handoffFirstPage":10,"importMax":200,"uploadMaxMegabytes":20},"lines":[$unpick,$peek]}""")
 
         // then
         val lines = state.blocks.single().entries.map { (it as TextLine).emphasis }

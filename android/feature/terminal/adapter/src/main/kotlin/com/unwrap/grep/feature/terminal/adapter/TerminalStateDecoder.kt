@@ -4,8 +4,6 @@ import com.unwrap.grep.feature.terminal.ui.TerminalBlockUi
 import com.unwrap.grep.feature.terminal.ui.TerminalChoiceUi
 import com.unwrap.grep.feature.terminal.ui.TerminalEntryUi
 import com.unwrap.grep.feature.terminal.ui.TerminalFormat
-import com.unwrap.grep.feature.terminal.ui.TerminalItemRefUi
-import com.unwrap.grep.feature.terminal.ui.TerminalItemRowUi
 import com.unwrap.grep.feature.terminal.ui.TerminalTone
 import com.unwrap.grep.feature.terminal.ui.TerminalUiState
 import org.json.JSONArray
@@ -18,6 +16,7 @@ import org.json.JSONObject
 internal fun decodeTerminalState(jsonString: String): TerminalUiState {
     if (jsonString.isBlank()) return TerminalUiState()
     val root = runCatching { JSONObject(jsonString) }.getOrNull() ?: return TerminalUiState()
+    val limits = TerminalLimits.from(root.optJSONObject("limits")) ?: return TerminalUiState()
 
     val itemCount = if (root.has("itemCount") && !root.isNull("itemCount")) root.optInt("itemCount") else null
     val input = root.optString("input", "")
@@ -44,7 +43,7 @@ internal fun decodeTerminalState(jsonString: String): TerminalUiState {
         if (kind == "unknownCommand") {
             current.failed = true
         }
-        current.entries += decodeLineEntries(line, pickedNumbers)
+        current.entries += decodeLineEntries(line, pickedNumbers, limits)
     }
 
     return TerminalUiState(
@@ -70,10 +69,10 @@ private class MutableBlock(
     val entries: MutableList<TerminalEntryUi> = mutableListOf(),
 )
 
-private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<TerminalEntryUi> {
+private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>, limits: TerminalLimits): List<TerminalEntryUi> {
     return when (line.optString("kind")) {
         "unknownCommand" -> {
-            val name = line.optString("text", "")
+            val name = line.optString("name", "")
             listOf(TerminalEntryUi.TextLine(TerminalTone.ERROR, "✗", "없는 명령:", " $name"))
         }
         "missingArgument" -> {
@@ -138,17 +137,20 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             )
         }
         "saveFailed" -> {
-            val failure = line.optString("failure")
-            val recovery = line.optString("recovery")
-            val fileName = line.optString("fileName")
-            val fileExt = line.optString("fileExtension")
-            val bytes = line.optInt("bytes", 0)
+            // 코어 화면 계약(ADR-0018): reason·recovery는 kind를 가진 객체다.
+            val reasonObject = line.optJSONObject("reason") ?: JSONObject()
+            val recoveryObject = line.optJSONObject("recovery") ?: JSONObject()
+            val failure = reasonObject.optString("kind")
+            val recovery = recoveryObject.optString("kind")
+            val fileName = reasonObject.optNullableString("fileName") ?: recoveryObject.optString("name")
+            val fileExt = reasonObject.optString("fileExtension")
+            val bytes = reasonObject.optInt("bytes", 0)
             val failureText = when (failure) {
                 "disconnected" -> "연결 끊김"
                 "timedOut" -> "응답 없음"
                 "serverError" -> "서버 오류"
                 "unsupportedFormat" -> "받지 않는 형식 (.$fileExt)"
-                "tooLarge" -> "20MB 넘음 ($fileName · ${TerminalFormat.formatMegabytes(bytes)})"
+                "tooLarge" -> "${limits.uploadMaxMegabytes}MB 넘음 ($fileName · ${TerminalFormat.formatMegabytes(bytes)})"
                 else -> "오류"
             }
             val isNetworkFailure = failure == "disconnected" || failure == "timedOut" || failure == "serverError"
@@ -160,7 +162,7 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             buildList {
                 add(TerminalEntryUi.TextLine(TerminalTone.ERROR, "✗", "저장 안 됨: $failureText$recoverySuffix"))
                 if (recovery == "retry") {
-                    val retry = line.optString("retry")
+                    val retry = recoveryObject.optString("command")
                     if (retry.isNotEmpty()) {
                         add(TerminalEntryUi.CommandHint(prefix = "→ 다시: ", command = retry, submitImmediately = true))
                     }
@@ -181,7 +183,7 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
         }
         "noResults" -> {
             val queryText = line.optJSONObject("query")?.optString("text").orEmpty()
-            val recent = decodeItemRows(line.optJSONArray("items"), pickedNumbers)
+            val recent = decodeItemRows(line.optJSONArray("recent"), pickedNumbers)
             buildList {
                 add(TerminalEntryUi.TextLine(TerminalTone.MUTED, "·", "0건: \"$queryText\""))
                 if (recent.isNotEmpty()) {
@@ -191,7 +193,7 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             }
         }
         "picked" -> {
-            val refs = decodeItemRefs(line.optJSONArray("refs"))
+            val refs = decodeItemRefs(line.optJSONArray("items"))
             val titles = refs.joinToString(" · ") { it.title }
             listOf(
                 TerminalEntryUi.TextLine(TerminalTone.OK, "✓", "선택 ${refs.size}건  $titles"),
@@ -209,11 +211,11 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             listOf(TerminalEntryUi.TextLine(TerminalTone.ERROR, "✗", "없는 번호: $nums"))
         }
         "invalidNumber" -> {
-            val input = line.optString("text", "")
+            val input = line.optString("input", "")
             listOf(TerminalEntryUi.TextLine(TerminalTone.ERROR, "✗", "잘못된 번호: $input  예: 고르기 131 140"))
         }
         "handedOff" -> {
-            val handoff = line.optJSONObject("handoff") ?: return emptyList()
+            val handoff = line.optJSONObject("result") ?: return emptyList()
             val items = decodeItemRefs(handoff.optJSONArray("items"))
             val charCount = TerminalFormat.formatCount(handoff.optInt("charCount", 0))
             val missing = handoff.optInt("missingSummaryCount", 0)
@@ -228,7 +230,7 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             )
         }
         "handoffFailed" -> {
-            val failure = line.optString("failure")
+            val failure = line.optString("reason")
             val reason = commandFailureLabel(failure)
             val preview = line.optString("preview").takeIf { line.has("preview") && !line.isNull("preview") && it.isNotEmpty() }
             listOf(
@@ -241,7 +243,7 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
         }
         "commandFailed" -> {
             val cmdLabel = commandLabel(line.optString("command"))
-            val reason = commandFailureLabel(line.optString("failure"))
+            val reason = commandFailureLabel(line.optString("reason"))
             val retry = line.optString("retry")
             buildList {
                 add(TerminalEntryUi.TextLine(TerminalTone.ERROR, "✗", "$cmdLabel 안 됨: $reason"))
@@ -253,13 +255,14 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
         "handoffConfirm" -> {
             val total = line.optInt("total", 0)
             val choices = buildList {
-                if (total > 10) add(TerminalChoiceUi(command = "앞10", label = "앞 10건만"))
+                val first = limits.handoffFirstPage
+                if (total > first) add(TerminalChoiceUi(command = "앞$first", label = "앞 ${first}건만"))
                 add(TerminalChoiceUi(command = "전부", label = "${total}건 전부"))
                 add(TerminalChoiceUi(command = "취소", label = "그 외 입력"))
             }
             listOf(
                 TerminalEntryUi.HandoffConfirm(
-                    warningLine = "${total}건: 바로 복사 안 함 (5건 초과)",
+                    warningLine = "${total}건: 바로 복사 안 함 (${limits.handoffInstant}건 초과)",
                     choices = choices,
                 ),
             )
@@ -285,110 +288,6 @@ private fun decodeLineEntries(line: JSONObject, pickedNumbers: Set<Int>): List<T
             )
         }
         "reconnected" -> listOf(TerminalEntryUi.TextLine(TerminalTone.OK, "✓", "연결됨"))
-        else -> decodeFeatureLine(line, pickedNumbers) ?: emptyList()
+        else -> decodeFeatureLine(line, pickedNumbers, limits) ?: emptyList()
     }
-}
-
-private fun decodeItemRefs(array: JSONArray?): List<TerminalItemRefUi> {
-    if (array == null) return emptyList()
-    return (0 until array.length()).mapNotNull { i ->
-        val obj = array.optJSONObject(i) ?: return@mapNotNull null
-        TerminalItemRefUi(number = obj.optInt("number"), title = obj.optString("title", ""))
-    }
-}
-
-internal fun decodeItemRows(array: JSONArray?, pickedNumbers: Set<Int>): List<TerminalItemRowUi> {
-    if (array == null) return emptyList()
-    return (0 until array.length()).mapNotNull { i ->
-        val obj = array.optJSONObject(i) ?: return@mapNotNull null
-        decodeItemRow(obj, pickedNumbers)
-    }
-}
-
-internal fun decodeItemRow(obj: JSONObject, pickedNumbers: Set<Int>): TerminalItemRowUi {
-    val number = obj.optInt("number")
-    val kind = obj.optString("kind")
-    val rawTitle = obj.optString("title", "")
-    val title = if (kind == "text") TerminalFormat.formatTextTitle(rawTitle) else rawTitle
-    val source = obj.optString("source").takeIf { obj.has("source") && !obj.isNull("source") && it.isNotEmpty() }
-    val savedAt = TerminalFormat.formatSavedAt(obj.optString("savedAt", ""))
-    val meta = listOfNotNull(source, savedAt.takeIf { it.isNotEmpty() }).joinToString(" · ")
-    val status = obj.optString("status")
-    val listSummary = obj.optString("listSummary").takeIf { obj.has("listSummary") && !obj.isNull("listSummary") && it.isNotEmpty() }
-    val partialNote = obj.optString("partialNote").takeIf { obj.has("partialNote") && !obj.isNull("partialNote") && it.isNotEmpty() }
-
-    val (summary, summaryIsWarning) = when (status) {
-        "received", "processing" -> "· 요약 생성 중" to false
-        "blocked" -> "! 본문 못 가져옴 → 고치기 $number" to true
-        "failed" -> "! 요약 못 만듦  제목·출처만 넘김" to true
-        else -> {
-            val combined = when {
-                listSummary != null && partialNote != null -> "$listSummary ($partialNote)"
-                listSummary != null -> listSummary
-                else -> null
-            }
-            combined to false
-        }
-    }
-
-    val matchedIn = obj.optString("matchedIn").takeIf { obj.has("matchedIn") && !obj.isNull("matchedIn") }
-    val matchLabel = if (matchedIn == "imageText") "이미지 속 글자" else null
-    val tagsArray = obj.optJSONArray("tags") ?: JSONArray()
-    val tags = (0 until minOf(tagsArray.length(), 3)).map { tagsArray.optString(it) }.filter { it.isNotEmpty() }
-
-    return TerminalItemRowUi(
-        number = number,
-        title = title,
-        meta = meta,
-        summary = summary,
-        summaryIsWarning = summaryIsWarning,
-        matchLabel = matchLabel,
-        tags = tags,
-        isPicked = number in pickedNumbers,
-    )
-}
-
-internal fun commandLabel(command: String): String = when (command) {
-    "keep" -> "담기"
-    "recent" -> "최근"
-    "seek" -> "찾기"
-    "pick" -> "고르기"
-    "handoff" -> "넘기기"
-    "guide" -> "도움말"
-    "about" -> "설명"
-    "signOut" -> "로그아웃"
-    "revise" -> "고치기"
-    "drop" -> "버리기"
-    "revive" -> "되살리기"
-    "bin" -> "휴지통"
-    "pack" -> "묶음"
-    "peek" -> "열기"
-    "gather" -> "찾아두기"
-    "bring" -> "가져오기"
-    "plug" -> "연결"
-    else -> command
-}
-
-private fun commandFailureLabel(failure: String): String = when (failure) {
-    "disconnected" -> "연결 끊김"
-    "timedOut" -> "응답 없음"
-    "serverError" -> "서버 오류"
-    "clipboardDenied" -> "클립보드 거부"
-    else -> "오류"
-}
-
-private fun aboutDescription(command: String): String = when (command) {
-    "keep" -> "링크나 글, 파일을 저장한다. 예: 담기 https://…"
-    "recent" -> "최근 저장한 자료 목록을 본다."
-    "seek" -> "검색어와 #태그로 자료를 찾는다. 예: 찾기 결제 #웹훅"
-    "pick" -> "번호로 넘길 자료를 고른다. 예: 고르기 131 140"
-    "handoff" -> "고른 자료를 AI 도구에 붙여 넣을 글로 복사한다."
-    "guide" -> "명령 목록을 본다."
-    "about" -> "명령 하나를 설명한다. 예: 설명 찾기"
-    "signOut" -> "이 기기에서 로그아웃한다."
-    "revise" -> "자료의 제목·요약을 고친다. 예: 고치기 131"
-    "drop" -> "자료를 휴지통으로 보낸다. 예: 버리기 131"
-    "revive" -> "휴지통 자료를 되살린다. 예: 되살리기 131"
-    "bin" -> "휴지통 목록을 본다."
-    else -> ""
 }
