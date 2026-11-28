@@ -85,5 +85,8 @@ fun TerminalScreen(
         onMoreRequested = { handle.requestMore() },
         scrollToBottomTrigger = scrollToBottomTrigger,
         modifier = modifier,
+        onRequestSamples = { handle.requestSamples() },
+        onReviseSubmit = { number, title, summary -> handle.submitRevise(number, title, summary) },
+        onReviseCancel = { handle.cancelRevise() },
     )
 }
