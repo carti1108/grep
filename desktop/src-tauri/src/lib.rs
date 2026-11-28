@@ -5,7 +5,11 @@
 mod clipboard;
 mod fullscreen;
 mod placement;
+mod settings;
 
+use settings::Settings;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -22,13 +26,18 @@ const WEB_URL: &str = "https://grep-l7kv.onrender.com/";
 const QUICK_SHORTCUT: &str = "CommandOrControl+Shift+G";
 /// DSK-001 `1시간 숨기기`.
 const HIDE_FOR: Duration = Duration::from_secs(60 * 60);
+/// 빠른 창과 두더지 창 사이 틈(물리 픽셀).
+const QUICK_GAP: i32 = 8;
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            let settings = Arc::new(Settings::load(&handle));
+            enable_autostart_once(&handle, &settings);
             let web = web_url();
             build_quick(&handle, &web)?;
             let mole = build_mole(&handle, &web)?;
@@ -36,8 +45,8 @@ pub fn run() {
             let _ = mole.show();
             register_quick_shortcut(&handle);
             listen_open_quick(&handle);
-            build_tray(&handle)?;
-            clipboard::watch(handle.clone());
+            build_tray(&handle, settings.clone())?;
+            clipboard::watch(handle.clone(), settings);
             fullscreen::watch(handle.clone(), MOLE);
             Ok(())
         })
@@ -85,7 +94,6 @@ fn build_quick(app: &AppHandle, web: &tauri::Url) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, QUICK, WebviewUrl::External(web.clone()))
         .title("grep")
         .inner_size(420.0, 548.0)
-        .center()
         .visible(false)
         // 웹 터미널이 끌어 놓기를 직접 받게 한다. 켜 두면 Tauri가 파일을 먼저 가져가 웹에 놓기 이벤트가 오지 않는다.
         .disable_drag_drop_handler()
@@ -106,17 +114,26 @@ fn register_quick_shortcut(app: &AppHandle) {
     }
 }
 
-/// 두더지 페이지가 `open-quick`을 보내면 빠른 창을 연다(DSK-002 규칙 11의 로그인 버튼, DSK-003).
+/// 두더지 페이지가 보내는 소식으로 빠른 창을 다룬다.
+/// `open-quick`(로그인 버튼, DSK-002 규칙 11), `toggle-quick`(두더지 누르기, DSK-003 규칙 1), `hide-quick`(Esc, 규칙 3).
 fn listen_open_quick(app: &AppHandle) {
     let handle = app.clone();
     app.listen_any("open-quick", move |_event| show_quick(&handle));
+    let handle = app.clone();
+    app.listen_any("toggle-quick", move |_event| toggle_quick(&handle));
+    let handle = app.clone();
+    app.listen_any("hide-quick", move |_event| {
+        if let Some(quick) = handle.get_webview_window(QUICK) {
+            let _ = quick.hide();
+        }
+    });
 }
 
 fn show_quick(app: &AppHandle) {
-    if let Some(quick) = app.get_webview_window(QUICK) {
-        let _ = quick.show();
-        let _ = quick.set_focus();
-    }
+    let Some(quick) = app.get_webview_window(QUICK) else { return };
+    place_quick_above_mole(app, &quick);
+    let _ = quick.show();
+    let _ = quick.set_focus();
 }
 
 fn toggle_quick(app: &AppHandle) {
@@ -124,20 +141,57 @@ fn toggle_quick(app: &AppHandle) {
     if quick.is_visible().unwrap_or(false) {
         let _ = quick.hide();
     } else {
-        let _ = quick.show();
-        let _ = quick.set_focus();
+        show_quick(app);
     }
 }
 
-/// 트레이: 빠른 창, 1시간 숨기기, 다시 보이기, 컴퓨터 켤 때 시작, 종료(DSK-001 규칙 6~8).
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+/// 빠른 창을 두더지 바로 위, 오른쪽 끝을 맞춰 띄운다(DSK-003 규칙 2). 화면 밖으로 나가면 작업 영역 안으로 넣는다.
+/// 두더지를 숨긴 동안에도 두더지 창의 마지막 자리(기본 자리) 위에 뜬다(규칙 6).
+fn place_quick_above_mole(app: &AppHandle, quick: &tauri::WebviewWindow) {
+    let Some(mole) = app.get_webview_window(MOLE) else { return };
+    let (Ok(mole_pos), Ok(mole_size), Ok(quick_size)) = (mole.outer_position(), mole.outer_size(), quick.outer_size()) else {
+        return;
+    };
+    let mut x = mole_pos.x + mole_size.width as i32 - quick_size.width as i32;
+    let mut y = mole_pos.y - quick_size.height as i32 - QUICK_GAP;
+    if let Ok(Some(monitor)) = mole.current_monitor() {
+        let area = monitor.work_area();
+        let right = area.position.x + area.size.width as i32 - quick_size.width as i32;
+        let bottom = area.position.y + area.size.height as i32 - quick_size.height as i32;
+        x = x.clamp(area.position.x, right.max(area.position.x));
+        y = y.clamp(area.position.y, bottom.max(area.position.y));
+    }
+    let _ = quick.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// 컴퓨터 켤 때 시작은 기본 켬이다(DSK-001 규칙 8). 처음 실행할 때 한 번 켜고, 그 뒤로는 사용자가 트레이에서 바꾼 대로 둔다.
+/// 이미 켜져 있으면 지금 실행 파일 경로로 다시 등록한다. 설치판으로 바꿔도 예전 경로가 남지 않게 한다.
+fn enable_autostart_once(app: &AppHandle, settings: &Settings) {
+    if settings.autostart_initialized.load(Ordering::SeqCst) {
+        if app.autolaunch().is_enabled().unwrap_or(false) {
+            let _ = app.autolaunch().enable();
+        }
+        return;
+    }
+    if let Err(error) = app.autolaunch().enable() {
+        eprintln!("컴퓨터 켤 때 시작을 켜지 못함: {error}");
+        return;
+    }
+    settings.autostart_initialized.store(true, Ordering::SeqCst);
+    settings.save(app);
+}
+
+/// 트레이: 빠른 창, 1시간 숨기기, 다시 보이기, 컴퓨터 켤 때 시작, 복사한 링크 알림, 종료(DSK-001 규칙 6~8, COM-003 규칙 1).
+/// 설정 창이 없어 체크 항목이 설정을 대신한다.
+fn build_tray(app: &AppHandle, settings: Arc<Settings>) -> tauri::Result<()> {
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
     let open = MenuItem::with_id(app, "open", "빠른 창 열기", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "1시간 숨기기", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "다시 보이기", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(app, "autostart", "컴퓨터 켤 때 시작", true, autostart_on, None::<&str>)?;
+    let links = CheckMenuItem::with_id(app, "links", "복사한 링크 알림", true, settings.clipboard_links(), None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &hide, &show, &autostart, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &hide, &show, &autostart, &links, &quit])?;
     let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("grep");
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
@@ -147,6 +201,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         "hide" => hide_mole_for(app, HIDE_FOR),
         "show" => set_mole_visible(app, true),
         "autostart" => set_autostart(app, &autostart),
+        "links" => {
+            settings.clipboard_links.store(links.is_checked().unwrap_or(false), Ordering::SeqCst);
+            settings.save(app);
+        }
         "quit" => app.exit(0),
         _ => {}
     })
