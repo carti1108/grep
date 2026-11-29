@@ -2,7 +2,8 @@
 // 순수 뷰: 받은 상태만 그린다. 탭·폭·자세히 보기 칸은 뷰 상태이고, 세 화면은 늘 붙여 둬 폭·탭이 바뀌어도 상태가 남는다.
 import { useState } from "react";
 import type { TerminalLine } from "../../support/view-state";
-import { ArchiveScreen, ArchiveSections } from "../archive/archive";
+import { ArchiveScreen } from "../archive/archive";
+import { ArchiveSidebar } from "../archive/archive-sections";
 import type { ArchiveFilter, LoggedInState } from "../../support/view-state";
 import { useLayout, type Tab } from "./layout";
 import { Nav } from "./nav";
@@ -19,6 +20,8 @@ export type LoggedInViewProps = Omit<TerminalScreenProps, "selection"> &
      */
     onArchiveOpen?: () => void;
     onArchiveSelect?: (filter: ArchiveFilter) => void;
+    /** 보관함 날짜를 골랐다. 걸린 날짜를 다시 누르면 null(계약 `archivePeriod`, #278). */
+    onArchivePeriod?: (period: string | null) => void;
     onArchiveMore?: () => void;
     onSettingsOpen?: () => void;
     /** COM-012 고른 테마. 없으면 시스템 따름. 저장은 `support/theme-store.ts`(M). */
@@ -53,6 +56,7 @@ export function LoggedInView(props: LoggedInViewProps) {
     onInputChange,
     onArchiveOpen,
     onArchiveSelect,
+    onArchivePeriod,
     onArchiveMore,
     onSettingsOpen,
     onThemeChange,
@@ -80,6 +84,11 @@ export function LoggedInView(props: LoggedInViewProps) {
     onArchiveSelect?.(filter);
   }
 
+  function selectPeriod(period: string | null) {
+    show("archive");
+    onArchivePeriod?.(period);
+  }
+
   // 다른 화면에서 실행한 명령이 치던 글을 지우지 않게 되돌린다(COM-011 규칙 5).
   function run(command: string) {
     onSubmit(command);
@@ -105,7 +114,7 @@ export function LoggedInView(props: LoggedInViewProps) {
       layout={layout}
       current={tab}
       onSelect={select}
-      archiveSections={<ArchiveSections archive={archive} onSelect={selectFilter} />}
+      archiveSections={<ArchiveSidebar archive={archive} onSelect={selectFilter} />}
     />
   );
 
@@ -130,7 +139,9 @@ export function LoggedInView(props: LoggedInViewProps) {
               selection={selection}
               onRun={run}
               onInsert={insertInTerminal}
+              onRunInTerminal={runInTerminal}
               onSelect={selectFilter}
+              onPeriod={selectPeriod}
               onMore={() => onArchiveMore?.()}
             />
           </div>
