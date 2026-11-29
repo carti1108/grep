@@ -1,0 +1,85 @@
+import CoreGraphics
+
+/// 카드를 두더지 어느 쪽에 열지.
+public enum CardSide: Equatable, Sendable {
+    case left, right
+}
+
+/// 두더지 창 자리 계산(Windows `placement.rs`·`card.rs`와 같은 값). 좌표는 AppKit 기준(왼쪽 아래가 원점).
+/// [areas]는 화면마다의 작업 영역(`NSScreen.visibleFrame`)이고 첫 번째가 주 화면이다.
+public enum MolePlacement {
+    public static let edgeMargin: CGFloat = 24
+    public static let snapDistance: CGFloat = 48
+
+    /// 저장한 자리의 창이 어느 화면과 겹치면 붙인 자리로, 없거나 모든 화면 밖이면 주 화면 오른쪽 아래로 둔다.
+    public static func restore(saved: CGPoint?, size: CGSize, areas: [CGRect]) -> CGPoint {
+        guard let saved, areas.contains(where: { overlapArea($0, CGRect(origin: saved, size: size)) > 0 }) else {
+            return defaultOrigin(size: size, areas: areas)
+        }
+        return snap(saved, size: size, areas: areas)
+    }
+
+    /// 화면 안으로 당기고, 가장자리에서 [snapDistance]보다 가까우면 여백 [edgeMargin]으로 붙인다.
+    public static func snap(_ origin: CGPoint, size: CGSize, areas: [CGRect]) -> CGPoint {
+        guard let area = area(for: CGRect(origin: origin, size: size), in: areas) else { return origin }
+        let bounds = innerBounds(of: area, size: size)
+        return CGPoint(
+            x: snapped(origin.x, low: bounds.minX, high: bounds.maxX),
+            y: snapped(origin.y, low: bounds.minY, high: bounds.maxY)
+        )
+    }
+
+    /// 두더지 오른쪽 작업 영역이 카드 폭보다 좁으면 왼쪽에 연다.
+    public static func cardSide(moleFrame: CGRect, areas: [CGRect], cardWidth: CGFloat) -> CardSide {
+        let center = CGPoint(x: moleFrame.midX, y: moleFrame.midY)
+        guard let area = areas.first(where: { $0.contains(center) }) ?? areas.first else { return .right }
+        return area.maxX - moleFrame.maxX < cardWidth ? .left : .right
+    }
+
+    /// 빠른 창을 두더지 바로 위, 오른쪽 끝을 맞춰 띄운다(DSK-003 규칙 2, Windows `place_quick_above_mole`).
+    /// 작업 영역 밖으로 나가면 안으로 넣는다.
+    public static func quickOrigin(moleFrame: CGRect, quickSize: CGSize, areas: [CGRect], gap: CGFloat) -> CGPoint {
+        let wanted = CGPoint(x: moleFrame.maxX - quickSize.width, y: moleFrame.maxY + gap)
+        let center = CGPoint(x: moleFrame.midX, y: moleFrame.midY)
+        guard let area = areas.first(where: { $0.contains(center) }) ?? areas.first else { return wanted }
+        let maxX = max(area.minX, area.maxX - quickSize.width)
+        let maxY = max(area.minY, area.maxY - quickSize.height)
+        return CGPoint(x: min(max(wanted.x, area.minX), maxX), y: min(max(wanted.y, area.minY), maxY))
+    }
+
+    /// 창이 놓인 화면. 창 중심이 든 화면, 없으면 가장 많이 겹친 화면, 그것도 없으면 주 화면이다.
+    /// 맥 원점은 왼쪽 아래라 Dock 쪽(작업 영역 밖)에 놓여도 그 화면에 붙어야 한다.
+    private static func area(for frame: CGRect, in areas: [CGRect]) -> CGRect? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        if let containing = areas.first(where: { $0.contains(center) }) { return containing }
+        let largest = areas.max { overlapArea($0, frame) < overlapArea($1, frame) }
+        if let largest, overlapArea(largest, frame) > 0 { return largest }
+        return areas.first
+    }
+
+    private static func overlapArea(_ area: CGRect, _ frame: CGRect) -> CGFloat {
+        let overlap = area.intersection(frame)
+        return overlap.isNull ? 0 : overlap.width * overlap.height
+    }
+
+    private static func defaultOrigin(size: CGSize, areas: [CGRect]) -> CGPoint {
+        guard let primary = areas.first else { return .zero }
+        return CGPoint(x: primary.maxX - size.width - edgeMargin, y: primary.minY + edgeMargin)
+    }
+
+    /// 창 원점이 놓일 수 있는 범위. 창이 영역보다 크면 낮은 쪽에 맞춘다.
+    private static func innerBounds(of area: CGRect, size: CGSize) -> (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
+        let minX = area.minX + edgeMargin
+        let minY = area.minY + edgeMargin
+        let maxX = max(minX, area.maxX - size.width - edgeMargin)
+        let maxY = max(minY, area.maxY - size.height - edgeMargin)
+        return (minX, maxX, minY, maxY)
+    }
+
+    private static func snapped(_ value: CGFloat, low: CGFloat, high: CGFloat) -> CGFloat {
+        let clamped = min(max(value, low), high)
+        if clamped - low < snapDistance { return low }
+        if high - clamped < snapDistance { return high }
+        return clamped
+    }
+}

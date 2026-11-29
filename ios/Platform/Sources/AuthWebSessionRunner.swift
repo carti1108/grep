@@ -1,4 +1,7 @@
 import AuthenticationServices
+#if canImport(AppKit) && !canImport(UIKit)
+import AppKit
+#endif
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -21,7 +24,9 @@ public final class ASWebAuthSessionRunner: NSObject, AuthWebSessionRunner, ASWeb
 
     public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] callbackURL, error in
+            // macOS는 완료 콜백을 XPC 큐에서 부른다. 클로저가 메인 actor로 추론되면 Swift 6 격리 검사로 앱이 멈추므로
+            // `@Sendable`로 떼어 두고 메인 actor로 넘어가서 처리한다.
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { @Sendable [weak self] callbackURL, error in
                 Task { @MainActor in
                     self?.activeSession = nil
                     if let error {
@@ -51,6 +56,11 @@ public final class ASWebAuthSessionRunner: NSObject, AuthWebSessionRunner, ASWeb
         }
         if let firstScene = scenes.first {
             return ASPresentationAnchor(windowScene: firstScene)
+        }
+        #elseif canImport(AppKit)
+        // 맥 메뉴 막대 앱(ADR-0021): 로그인 시트를 빠른 창에 붙인다. 화면에 없는 새 창에 붙이면 보이지 않는다.
+        if let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeKey }) {
+            return window
         }
         #endif
         return ASPresentationAnchor()
