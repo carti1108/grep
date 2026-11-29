@@ -1,6 +1,6 @@
 // 데스크톱 상주 두더지 창의 화면(DSK-001·002, COM-003, #140). 데스크톱 앱이 이 페이지(`/mole.html`)를 작은 창에 띄운다.
 // 빠른 창과 같은 출처라 로그인 세션을 같이 쓴다. 두더지 그림·동작은 웹 `Burrow` 한 벌이다.
-// 소식은 두더지 위에 잠깐 뜨는 카드로 보인다(시안 D1·D3·D10·D11).
+// 소식은 두더지 옆(보통 왼쪽)에 잠깐 뜨는 카드로 보인다(시안 D1·D3·D10·D11).
 // 놓은 것은 [relay]로 빠른 창 코어에 넘겨 저장한다(drop-relay.ts). relay가 없으면(브라우저에서 연 경우) 받은 것만 보인다.
 // shortcut: 복사한 것 담기와 자료 수는 아직 없다. COM-003·DSK-001 규칙 9 구현 때 붙인다.
 import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
@@ -15,9 +15,13 @@ const DROP_CARD_MS = 3000;
 const PROMPT_CARD_MS = 8000;
 
 /** [hover]는 마우스를 올렸을 때 뜬 카드다. 내릴 때 그 카드만 닫는다. */
-type Card = { tone: "info" | "ok" | "error"; title: string; detail?: string; action?: { label: string; run?: () => void }; hover?: true };
+type Card = { tone: "info" | "ok" | "error"; title: string; detail?: string | readonly string[]; action?: { label: string; run?: () => void }; hover?: true };
 
-const SHORTCUT_HINT = "Ctrl+Shift+G 빠른 창";
+/** DSK-001 사용자 문구: 마우스를 올림. 빠른 창이 자료 수를 알리기 전(로그인 전)에는 첫 줄을 뺀다. */
+const HOVER_HINT = ["누르기 열기 · Ctrl Shift G", "끌어다 놓기 저장"] as const;
+/** DSK-001 사용자 문구: 첫 실행(규칙 8), 1시간 숨김(규칙 11). */
+const AUTOSTART_CARD: Card = { tone: "info", title: "컴퓨터 켤 때 시작함", detail: "트레이 메뉴에서 끌 수 있다", action: { label: "닫기" } };
+const HIDING_CARD: Card = { tone: "info", title: "· 두더지 숨김  1시간 뒤 다시 뜸", detail: "  숨긴 동안에도 Ctrl+Shift+G로 빠른 창" };
 
 /** 끌어 오는 중에는 내용을 읽을 수 없고 형식(types)만 보인다(DSK-002 규칙 2). */
 function kindOf(types: readonly string[]): string {
@@ -70,6 +74,9 @@ export function MoleScreen({
   const [action, setAction] = useState<MoleAction>("idle");
   const [actionKey, setActionKey] = useState(0);
   const [card, setCard] = useState<Card | null>(null);
+  /** 앱이 카드를 연 쪽. 두더지가 화면 왼쪽 끝이면 오른쪽에 연다(card.rs). */
+  const [cardSide, setCardSide] = useState<"left" | "right">("left");
+  const hasCard = card !== null;
   // 자식 요소를 지날 때도 dragenter·dragleave가 오므로 깊이로 진짜 들어오고 나감을 가린다.
   const depth = useRef(0);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -102,9 +109,21 @@ export function MoleScreen({
       desktop.listen("shortcut-failed", (payload) =>
         show({ tone: "error", title: "✗ 단축키를 쓰지 못함", detail: String(payload) }, PROMPT_CARD_MS),
       ),
+      // 닫기를 누를 때까지 둔다. 앱이 처음 실행에서만 보낸다.
+      desktop.listen("autostart-enabled", () => show(AUTOSTART_CARD)),
+      // 앱이 카드를 보인 뒤 창을 숨긴다(lib.rs `hide_mole_for`).
+      desktop.listen("mole-hiding", () => show(HIDING_CARD)),
+      desktop.listen("mole-card-side", (payload) => setCardSide(payload === "right" ? "right" : "left")),
     ];
+    // 듣기를 건 뒤에 알려야 앱이 미뤄 둔 소식(첫 실행 카드)을 놓치지 않는다.
+    desktop.ready();
     return () => stops.forEach((stop) => stop());
   }, [desktop]);
+
+  // 평소 창은 두더지만큼이다. 카드가 뜨고 닫힐 때 앱이 창을 옆으로 넓히고 줄인다(DSK-001 값).
+  useEffect(() => {
+    desktop?.cardChanged(hasCard);
+  }, [desktop, hasCard]);
 
   useEffect(() => {
     if (!control) return;
@@ -125,13 +144,13 @@ export function MoleScreen({
     desktop.startDragging();
   }
 
-  /** 자료 수·고른 수·단축키 한 장(DSK-001 규칙 9). 빠른 창이 아직 알리지 않았으면(로그인 전) 단축키만. 다른 소식 카드가 떠 있으면 그대로 둔다. */
+  /** 자료 수·선택 수·단축키 한 장(DSK-001 규칙 9). 빠른 창이 아직 알리지 않았으면(로그인 전) 단축키만. 다른 소식 카드가 떠 있으면 그대로 둔다. */
   function onHover(entering: boolean) {
     if (entering && !card) {
       show(
         status
-          ? { tone: "info", title: `자료 ${status.itemCount}건 · 고른 것 ${status.selectionCount}`, detail: SHORTCUT_HINT, hover: true }
-          : { tone: "info", title: SHORTCUT_HINT, hover: true },
+          ? { tone: "info", title: `그렙  자료 ${status.itemCount} · 선택 ${status.selectionCount}`, detail: HOVER_HINT, hover: true }
+          : { tone: "info", title: HOVER_HINT[0], detail: HOVER_HINT[1], hover: true },
       );
     }
     if (!entering && card?.hover) show(null);
@@ -186,6 +205,7 @@ export function MoleScreen({
   return (
     <main
       className="gt-desktop-mole"
+      data-card-side={cardSide}
       onMouseDown={onMouseDown}
       onDragEnter={onDragEnter}
       onDragOver={(event) => event.preventDefault()}
@@ -196,7 +216,9 @@ export function MoleScreen({
         {card && (
           <div className="gt-desktop-mole-card" data-tone={card.tone} role="status">
             <strong>{card.title}</strong>
-            {card.detail && <span>{card.detail}</span>}
+            {(typeof card.detail === "string" ? [card.detail] : (card.detail ?? [])).map((line) => (
+              <span key={line}>{line}</span>
+            ))}
             {card.action && (
               <button
                 type="button"
