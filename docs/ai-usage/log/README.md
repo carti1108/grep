@@ -120,6 +120,7 @@
 | 116 | 2026-11-28 | [#92 Android 보관함·설정 탭과 `:feature:loggedin` 어댑터·데모](116-issue-92-android-archive-settings-tabs.md) |
 | 117 | 2026-11-28 | [#168·#169·#179 웹 폭별 배치와 보관함·설정 화면, 테마 줄, 선택 줄 낱말](117-issue-168-web-layout-archive-settings.md) |
 | 118 | 2026-11-28 | [웹 라운드 4 통합: 보관함·설정 화면과 폭별 배치, 선택 칩 종류, 테마 고르기](118-web-round4-archive-settings-integration.md) |
+| 119 | 2026-11-28 | [발표 준비 인수인계 문서](119-presentation-handoff.md) |
 | 120 | 2026-11-28 | [Android 터미널이 버리던 피처 줄 40가지를 그리기](120-android-terminal-feature-lines.md) |
 | 121 | 2026-11-28 | [통합: /health DB 접촉, QA 결함 6건, 구조 규칙, 정책 구현 위치](121-integration-health-qa-architecture.md) |
 | 122 | 2026-11-28 | [데스크톱 첫 실험(Tauri 상주 두더지·빠른 창)과 ADR-0019](122-desktop-first-experiment.md) |
@@ -143,5 +144,6 @@
 | 141 | 2026-11-29 | [데스크톱 Rust 테스트와 정책 합격 기준 검사를 CI에](141-desktop-ci-and-policy-acceptance.md) |
 | 142 | 2026-11-29 | [두더지 판단을 core Desktop 피처로 옮기기](142-desktop-mole-logic-in-core.md) |
 | 143 | 2026-11-29 | [맥 데스크톱 앱을 Swift 네이티브로 만들기](143-mac-desktop-app.md) |
+| 147 | 2026-11-30 | [발표 준비 인수인계 문서를 지금 상태로 고치기](147-presentation-handoff-refresh.md) |
 
 새 항목 파일을 만들 때 이 표에 한 줄을 추가한다. 파일명은 `NNN-<영문-슬러그>.md`이고 NNN은 다음 번호다.
